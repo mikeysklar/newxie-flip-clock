@@ -124,7 +124,7 @@ def sync_time():
         import wifi
 
         pool = socketpool.SocketPool(wifi.radio)
-        ntp = adafruit_ntp.NTP(pool, tz_offset=os.getenv("TZ_OFFSET", -5), cache_seconds=3600)
+        ntp = adafruit_ntp.NTP(pool, tz_offset=int(os.getenv("TZ_OFFSET", -5)), cache_seconds=3600)
         rtc.RTC().datetime = ntp.datetime
         print("NTP time set")
     except Exception as err:  # keep running on the RTC if NTP fails
