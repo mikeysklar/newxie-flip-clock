@@ -17,3 +17,7 @@ TZ_OFFSET = -5
 ```
 
 `TZ_OFFSET` is your offset from UTC in hours (for example -8 for Pacific standard time). It defaults to -5 if left out. Without WiFi the clock starts at midnight.
+
+## Brightness
+
+Tap the touch pad under the first display to step the brightness through 100%, 50%, 20%, 5% and off. The date display is on only at 100%, because the ESP32-S3 has eight PWM channels for nine backlights.
