@@ -27,9 +27,14 @@ import os
 import time
 
 import adafruit_imageload
+import adafruit_mpr121
 import bitmaptools
 import board
+import busdisplay
+import digitalio
 import displayio
+import fourwire
+import pwmio
 import rtc
 
 TILE_W = 135
@@ -48,6 +53,8 @@ BLACK_ROW = TILE_H // 2  # the hinge row is black in every tile
 CLEAR_ROW = TILE_H  # the extra transparent row of each card bitmap
 TRANSPARENT = LEVELS + 1  # palette index of CLEAR_ROW
 STATIC_EVERY_PEEL = 2  # while peeling, step static on one panel every N loops
+BRIGHTNESS_STEPS = (1.0, 0.5, 0.2, 0.05, 0.0)  # each touch on pad 0 moves to the next
+BRIGHTNESS_PAD = 0  # touch pad under panel 1
 
 sheet, _ = adafruit_imageload.load(
     "/clock_digits.bmp", bitmap=displayio.Bitmap, palette=displayio.Palette
@@ -71,7 +78,43 @@ for digit in range(TILES):
 
 # One palette per panel: a palette's "changed" flag is cleared by the first
 # display that refreshes it, so a shared palette only animates on panel 1.
-displays = board.DISPLAYS
+def pwm_displays():
+    """Rebuild the nine displays with dimmable backlights.
+
+    The board drives every backlight on/off because the ESP32-S3 has only eight
+    PWM channels. Panels 1-8 get a 1 kHz PWM backlight here (the panels do not
+    dim at the 50 kHz default); the date panel stays on/off. The built-in
+    displays stay released until a hard reset, so this runs once from code.py.
+    """
+    for display in board.DISPLAYS:
+        display.backlight.deinit()
+    displayio.release_displays()
+    backlights = [
+        pwmio.PWMOut(pin, frequency=1000)
+        for pin in (board.BL1, board.BL2, board.BL3, board.BL4,
+                    board.BL5, board.BL6, board.BL7, board.BL8)
+    ]
+    date_light = digitalio.DigitalInOut(board.BL9)
+    date_light.switch_to_output(value=False)
+    backlights.append(date_light)
+    # ST7789 init from the board definition: reset, wake, 16-bit color,
+    # MADCTL, normal mode, MX|MY, inversion on, display on.
+    init = bytes((0x01, 0x80, 150, 0x11, 0x80, 255, 0x3A, 0x81, 0x55, 10, 0x36, 1, 0x08,
+                  0x13, 0x80, 10, 0x36, 1, 0xC0, 0x21, 0, 0x29, 0x80, 255))
+    chip_selects = (board.CS1, board.CS2, board.CS3, board.CS4, board.CS5,
+                    board.CS6, board.CS7, board.CS8, board.CS9)
+    spi = (board.SPI(), board.SPI2())  # panels 1-5, panels 6-9
+    result = []
+    for i, cs in enumerate(chip_selects):
+        bus = fourwire.FourWire(spi[0 if i < 5 else 1], command=board.TFT_DC,
+                                chip_select=cs, baudrate=40000000)
+        result.append(busdisplay.BusDisplay(
+            bus, init, width=135, height=240, colstart=53, rowstart=40, rotation=180,
+            backlight=backlights[i], brightness=1.0, auto_refresh=False))
+    return result
+
+
+displays = pwm_displays()
 CLOCK_PANELS = len(displays) - 1  # the last panel shows the date
 bases = []  # bottom layer per clock panel: whole card from the sheet
 peel_grids = []  # top layer per clock panel: row tiles over the old card
@@ -217,6 +260,17 @@ def step_static(i, phase, hue):
 
 sync_time()
 
+def set_brightness(level):
+    # The date panel's backlight is on/off only, so it is lit only at full brightness.
+    for i, display in enumerate(displays):
+        display.brightness = level if i < CLOCK_PANELS else (1.0 if level >= 1.0 else 0.0)
+
+
+touch = adafruit_mpr121.MPR121(board.I2C())
+was_touched = False
+brightness_step = 0
+set_brightness(BRIGHTNESS_STEPS[brightness_step])
+
 digits = [BLANK] * CLOCK_PANELS
 peels = [None] * CLOCK_PANELS  # start time while peeling
 phases = [i * 5 for i in range(len(displays))]
@@ -230,6 +284,13 @@ while True:
     now = time.monotonic()
     local = time.localtime()
     dirty = set()
+
+    touched = touch[BRIGHTNESS_PAD].value
+    if touched and not was_touched:
+        brightness_step = (brightness_step + 1) % len(BRIGHTNESS_STEPS)
+        set_brightness(BRIGHTNESS_STEPS[brightness_step])
+    was_touched = touched
+
     if (local.tm_mon, local.tm_mday) != shown_date:
         shown_date = (local.tm_mon, local.tm_mday)
         show_date(local)
